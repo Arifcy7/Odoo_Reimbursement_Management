@@ -9,10 +9,12 @@ datasource db {
 
 enum Role {
   ADMIN
+  MANAGER
   EMPLOYEE
 }
 
 enum ExpenseStatus {
+  DRAFT
   PENDING
   APPROVED
   REJECTED
@@ -22,23 +24,31 @@ enum ApprovalDecision {
   PENDING
   APPROVED
   REJECTED
+  SKIPPED
+}
+
+enum RuleStrategy {
+  SEQUENTIAL
+  PERCENTAGE
+  SPECIFIC_APPROVER
+  HYBRID
 }
 
 enum ConditionalType {
   SPECIFIC_APPROVER
+  PERCENTAGE
 }
 
 model Company {
-  id             String          @id @default(cuid())
-  name           String
-  country        String
-  currency       String
-  users          User[]
-  reimbursements Reimbursement[]
-  expenses       Expense[]
-  approvalRules  ApprovalRule[]
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  id            String         @id @default(cuid())
+  name          String
+  country       String
+  baseCurrency  String         @default("USD") @map("currency")
+  users         User[]
+  expenses      Expense[]
+  approvalRules ApprovalRule[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
 }
 
 model User {
@@ -60,25 +70,37 @@ model User {
   resetTokenExpiry   DateTime?
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt
+
+  @@index([companyId])
+  @@index([managerId])
 }
 
 model Expense {
-  id              String            @id @default(cuid())
-  companyId       String
-  employeeId      String
-  amount          Float
-  currency        String
-  convertedAmount Float
-  category        String
-  description     String?
-  expenseDate     DateTime
-  status          ExpenseStatus     @default(PENDING)
-  company         Company           @relation(fields: [companyId], references: [id])
-  employee        User              @relation("ExpenseEmployee", fields: [employeeId], references: [id])
-  approvals       ExpenseApproval[]
-  receipt         Receipt?
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
+  id                 String            @id @default(cuid())
+  companyId          String
+  employeeId         String
+  approvalRuleId     String?
+  amount             Float
+  submittedCurrency  String            @map("currency")
+  baseCurrency       String            @default("USD")
+  convertedAmount    Float
+  exchangeRate       Float?
+  category           String
+  description        String?
+  expenseDate        DateTime
+  status             ExpenseStatus     @default(PENDING)
+  currentStepOrder   Int?
+  finalizedAt        DateTime?
+  company            Company           @relation(fields: [companyId], references: [id])
+  employee           User              @relation("ExpenseEmployee", fields: [employeeId], references: [id])
+  approvalRule       ApprovalRule?     @relation(fields: [approvalRuleId], references: [id])
+  approvals          ExpenseApproval[]
+  receipt            Receipt?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@index([companyId, status])
+  @@index([employeeId, status])
 }
 
 model ExpenseApproval {
@@ -87,6 +109,7 @@ model ExpenseApproval {
   approverId String
   stepOrder  Int
   isRequired Boolean          @default(false)
+  isCurrent  Boolean          @default(false)
   status     ApprovalDecision @default(PENDING)
   comment    String?
   actedAt    DateTime?
@@ -95,6 +118,8 @@ model ExpenseApproval {
   createdAt  DateTime         @default(now())
 
   @@unique([expenseId, approverId, stepOrder])
+  @@index([expenseId, stepOrder])
+  @@index([approverId, status, isCurrent])
 }
 
 model Receipt {
@@ -104,22 +129,30 @@ model Receipt {
   ocrAmount   Float?
   ocrDate     DateTime?
   ocrMerchant String?
+  ocrPayload  Json?
   expense     Expense  @relation(fields: [expenseId], references: [id])
   createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 model ApprovalRule {
-  id                    String                @id @default(cuid())
+  id                    String               @id @default(cuid())
   companyId             String
   name                  String
   category              String?
-  isManagerApprover     Boolean               @default(false)
+  minAmount             Float?
+  maxAmount             Float?
+  strategy              RuleStrategy         @default(SEQUENTIAL)
+  isManagerApprover     Boolean              @default(false)
   minApprovalPercentage Int?
-  company               Company               @relation(fields: [companyId], references: [id])
+  company               Company              @relation(fields: [companyId], references: [id])
+  expenses              Expense[]
   approvers             RuleApprover[]
   conditionalApprovers  ConditionalApprover[]
-  createdAt             DateTime              @default(now())
-  updatedAt             DateTime              @updatedAt
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  @@index([companyId, category])
 }
 
 model RuleApprover {
@@ -128,29 +161,22 @@ model RuleApprover {
   approverId String
   stepOrder  Int
   isRequired Boolean      @default(false)
+  weight     Float?
   rule       ApprovalRule @relation(fields: [ruleId], references: [id])
   approver   User         @relation(fields: [approverId], references: [id])
 
   @@unique([ruleId, approverId, stepOrder])
+  @@index([ruleId, stepOrder])
 }
 
 model ConditionalApprover {
-  id         String          @id @default(cuid())
-  ruleId     String
-  approverId String
-  type       ConditionalType
-  rule       ApprovalRule    @relation(fields: [ruleId], references: [id])
-  approver   User            @relation("ConditionalApproverUser", fields: [approverId], references: [id])
-}
+  id               String          @id @default(cuid())
+  ruleId           String
+  approverId       String?
+  type             ConditionalType
+  thresholdPercent Int?
+  rule             ApprovalRule    @relation(fields: [ruleId], references: [id])
+  approver         User?           @relation("ConditionalApproverUser", fields: [approverId], references: [id])
 
-model Reimbursement {
-  id           Int      @id @default(autoincrement())
-  companyId    String?
-  employeeName String
-  amount       Float
-  description  String?
-  status       String   @default("PENDING")
-  company      Company? @relation(fields: [companyId], references: [id])
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  @@index([ruleId])
 }
