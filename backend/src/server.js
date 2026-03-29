@@ -3,15 +3,19 @@ const cors = require('cors');
 const dotenv = require('dotenv');
 const multer = require('multer');
 const { v2: cloudinary } = require('cloudinary');
+const { EventEmitter } = require('events');
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const { ApprovalEngineService, ApprovalEngineError } = require('./services/approvalEngineService');
 
 dotenv.config();
 
 const app = express();
 const prisma = new PrismaClient();
+const workflowEvents = new EventEmitter();
+const approvalEngineService = new ApprovalEngineService(prisma, workflowEvents);
 
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret';
@@ -39,6 +43,14 @@ const upload = multer({
 
 app.use(cors());
 app.use(express.json());
+
+workflowEvents.on('expense_created', (payload) => {
+  console.log('[workflow] expense_created', payload);
+});
+
+workflowEvents.on('approval_completed', (payload) => {
+  console.log('[workflow] approval_completed', payload);
+});
 
 function isCloudinaryConfigured() {
   return Boolean(CLOUDINARY_CLOUD_NAME && CLOUDINARY_API_KEY && CLOUDINARY_API_SECRET);
@@ -421,6 +433,8 @@ async function moveToNextStep(expenseId) {
 }
 
 function mapExpenseSummary(expense) {
+  const statusBadge = expense.isOverridden ? 'OVERRIDDEN' : expense.status;
+
   return {
     id: expense.id,
     employee_id: expense.employeeId,
@@ -434,8 +448,26 @@ function mapExpenseSummary(expense) {
     converted_amount: expense.convertedAmount,
     exchange_rate: expense.exchangeRate,
     status: expense.status,
+    status_badge: statusBadge,
+    is_overridden: Boolean(expense.isOverridden),
+    overridden_by_id: expense.overriddenById || null,
+    overridden_at: expense.overriddenAt || null,
     current_step_order: expense.currentStepOrder,
     created_at: expense.createdAt,
+  };
+}
+
+function buildMockOcrData({ originalName, amount, date, uploadedFile }) {
+  const merchantGuess = String(originalName || '')
+    .replace(/\.[^/.]+$/, '')
+    .trim() || 'Unknown Merchant';
+
+  return {
+    merchant: merchantGuess,
+    amount: amount == null ? null : Number((Number(amount) * 0.98).toFixed(2)),
+    date: formatDate(date),
+    confidence: 0.81,
+    cloudinary_public_id: uploadedFile?.public_id || null,
   };
 }
 
@@ -789,13 +821,11 @@ app.post('/api/expenses', authenticate, async (req, res) => {
       employee.company.baseCurrency
     );
 
-    const rule = await getCompanyRule(req.auth.companyId, category, conversion.convertedAmount);
-
     const created = await prisma.expense.create({
       data: {
         companyId: req.auth.companyId,
         employeeId: req.auth.userId,
-        approvalRuleId: rule?.id || null,
+        approvalRuleId: null,
         amount: submittedAmount,
         submittedCurrency,
         baseCurrency: employee.company.baseCurrency,
@@ -808,45 +838,22 @@ app.post('/api/expenses', authenticate, async (req, res) => {
       },
     });
 
-    const chain = await buildApprovalChain({
-      expenseId: created.id,
-      employee,
-      rule,
-    });
-
-    if (!rule && !chain.count) {
-      await finalizeExpense(created.id, 'APPROVED');
-      return res.status(201).json({
-        expense_id: created.id,
-        status: 'APPROVED',
-        message: 'No approval rule found; auto-approved by fallback policy',
-        conversion,
-      });
-    }
-
-    if (!chain.count) {
-      await finalizeExpense(created.id, 'APPROVED');
-      return res.status(201).json({
-        expense_id: created.id,
-        status: 'APPROVED',
-        message: 'No approvers generated for this rule; auto-approved',
-        conversion,
-      });
-    }
-
-    await prisma.expense.update({
-      where: { id: created.id },
-      data: { currentStepOrder: chain.firstStep },
+    const chainResult = await approvalEngineService.createApprovalChain(created.id, {
+      actorUserId: req.auth.userId,
     });
 
     return res.status(201).json({
       expense_id: created.id,
-      status: 'PENDING',
-      current_step_order: chain.firstStep,
-      rule_strategy: rule?.strategy || null,
+      status: chainResult.status,
+      current_step_order: chainResult.currentStep,
+      rule_debug: chainResult.ruleSelection,
       conversion,
     });
   } catch (error) {
+    if (error instanceof ApprovalEngineError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+
     return res.status(500).json({ error: 'Failed to submit expense' });
   }
 });
@@ -939,8 +946,43 @@ app.get('/api/expenses/:id', authenticate, async (req, res) => {
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    const auditLogs = await prisma.auditLog.findMany({
+      where: {
+        entityType: 'expense',
+        entityId: expense.id,
+      },
+      orderBy: { timestamp: 'desc' },
+      take: 100,
+    });
+
+    const latestRuleAudit = auditLogs.find((item) => item.action === 'RULE_APPLIED');
+    const currentStepPending = expense.approvals
+      .filter((item) => item.isCurrent && item.status === 'PENDING')
+      .map((item) => ({
+        approver_id: item.approverId,
+        approver_name: item.approver.name,
+        step_order: item.stepOrder,
+      }));
+
+    const canCurrentUserAct = expense.approvals.some(
+      (item) =>
+        item.approverId === req.auth.userId &&
+        item.status === 'PENDING' &&
+        item.isCurrent &&
+        expense.status === 'PENDING'
+    );
+
+    const approvedCount = expense.approvals.filter((item) => item.status === 'APPROVED').length;
+    const totalApprovers = expense.approvals.length;
+    const progressPercent = totalApprovers
+      ? Number(((approvedCount / totalApprovers) * 100).toFixed(2))
+      : 0;
+
+    const statusBadge = expense.isOverridden ? 'OVERRIDDEN' : expense.status;
+
     return res.json({
       ...mapExpenseSummary(expense),
+      status_badge: statusBadge,
       timeline: expense.approvals.map((approval) => ({
         id: approval.id,
         approver_id: approval.approverId,
@@ -967,13 +1009,62 @@ app.get('/api/expenses/:id', authenticate, async (req, res) => {
             id: expense.approvalRule.id,
             name: expense.approvalRule.name,
             strategy: expense.approvalRule.strategy,
+            min_amount: expense.approvalRule.minAmount,
+            max_amount: expense.approvalRule.maxAmount,
+            is_manager_approver: expense.approvalRule.isManagerApprover,
             min_approval_percentage: expense.approvalRule.minApprovalPercentage,
             conditional_approvers: expense.approvalRule.conditionalApprovers,
           }
         : null,
+      rule_debug: latestRuleAudit
+        ? {
+            rule_id: latestRuleAudit.metadata?.rule_id || null,
+            reason: latestRuleAudit.metadata?.reason || null,
+          }
+        : {
+            rule_id: null,
+            reason: 'Rule debug information is unavailable for this expense.',
+          },
+      approval_context: {
+        can_current_user_act: canCurrentUserAct,
+        current_step_order: expense.currentStepOrder,
+        pending_approvers: currentStepPending,
+        approved_count: approvedCount,
+        total_approvers: totalApprovers,
+        approval_progress_percent: progressPercent,
+      },
+      audit_trail: auditLogs.map((log) => ({
+        id: log.id,
+        action: log.action,
+        performed_by: log.performedBy,
+        timestamp: log.timestamp,
+        metadata: log.metadata,
+      })),
     });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to fetch expense detail' });
+  }
+});
+
+app.post('/api/ocr/preview', authenticate, upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'file is required' });
+    }
+
+    const ocrData = buildMockOcrData({
+      originalName: req.file.originalname,
+      amount: null,
+      date: null,
+      uploadedFile: null,
+    });
+
+    return res.json({
+      ocr_data: ocrData,
+      message: 'OCR preview generated',
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to preview OCR' });
   }
 });
 
@@ -1009,14 +1100,35 @@ app.post('/api/expenses/:id/receipt', authenticate, upload.single('file'), async
 
     const uploadedFile = await uploadReceiptToCloudinary(req.file);
     const fileUrl = uploadedFile.secure_url;
-    const merchantGuess = req.file.originalname.replace(/\.[^/.]+$/, '').trim() || 'Unknown Merchant';
+
+    let overridePayload = null;
+    if (req.body.ocr_override) {
+      try {
+        overridePayload = JSON.parse(String(req.body.ocr_override));
+      } catch (_error) {
+        return res.status(400).json({ error: 'ocr_override must be valid JSON' });
+      }
+    }
+    const generatedOcrData = buildMockOcrData({
+      originalName: req.file.originalname,
+      amount: expense.amount,
+      date: expense.expenseDate,
+      uploadedFile,
+    });
 
     const ocrData = {
-      merchant: merchantGuess,
-      amount: Number((expense.amount * 0.98).toFixed(2)),
-      date: formatDate(expense.expenseDate),
-      confidence: 0.81,
-      cloudinary_public_id: uploadedFile.public_id,
+      ...generatedOcrData,
+      ...(overridePayload
+        ? {
+            merchant: overridePayload.merchant || generatedOcrData.merchant,
+            amount: overridePayload.amount == null ? generatedOcrData.amount : Number(overridePayload.amount),
+            date: overridePayload.date || generatedOcrData.date,
+            confidence:
+              overridePayload.confidence == null
+                ? generatedOcrData.confidence
+                : Number(overridePayload.confidence),
+          }
+        : {}),
     };
 
     await prisma.receipt.upsert({
@@ -1042,6 +1154,19 @@ app.post('/api/expenses/:id/receipt', authenticate, upload.single('file'), async
       where: { id: expenseId },
       data: {
         description: expense.description || `Receipt: ${ocrData.merchant}`,
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        entityType: 'expense',
+        entityId: expenseId,
+        action: 'RECEIPT_UPLOADED',
+        performedBy: req.auth.userId,
+        metadata: {
+          file_url: fileUrl,
+          ocr_confidence: ocrData.confidence,
+        },
       },
     });
 
@@ -1101,6 +1226,8 @@ app.get('/api/approvals/pending', authenticate, async (req, res) => {
       pendingApprovals.map((entry) => ({
         approval_id: entry.id,
         expense_id: entry.expenseId,
+        actionable: true,
+        is_current_step: entry.isCurrent,
         step_order: entry.stepOrder,
         employee_id: entry.expense.employee.id,
         employee_name: entry.expense.employee.name,
@@ -1110,6 +1237,7 @@ app.get('/api/approvals/pending', authenticate, async (req, res) => {
         converted_amount: entry.expense.convertedAmount,
         base_currency: entry.expense.baseCurrency,
         expense_date: formatDate(entry.expense.expenseDate),
+        current_step_order: entry.expense.currentStepOrder,
       }))
     );
   } catch (error) {
@@ -1123,133 +1251,21 @@ app.post('/api/approvals/:expenseId/action', authenticate, async (req, res) => {
     const action = String(req.body.action || '').toUpperCase();
     const comment = req.body.comment ? String(req.body.comment).trim() : null;
 
-    if (!['APPROVE', 'REJECT'].includes(action)) {
-      return res.status(400).json({ error: 'action must be APPROVE or REJECT' });
-    }
-
-    const expense = await prisma.expense.findFirst({
-      where: {
-        id: expenseId,
-        companyId: req.auth.companyId,
-      },
-      include: {
-        approvalRule: {
-          include: {
-            conditionalApprovers: true,
-          },
-        },
-      },
+    const result = await approvalEngineService.processApprovalAction(expenseId, req.auth.userId, action, {
+      comment,
+      companyId: req.auth.companyId,
     });
 
-    if (!expense) {
-      return res.status(404).json({ error: 'Expense not found' });
-    }
-
-    if (expense.status !== 'PENDING') {
-      return res.status(409).json({ error: `Expense is already ${expense.status}` });
-    }
-
-    const currentApproval = await prisma.expenseApproval.findFirst({
-      where: {
-        expenseId,
-        approverId: req.auth.userId,
-        status: 'PENDING',
-        isCurrent: true,
-      },
+    return res.json({
+      status: result.status,
+      next_step: result.nextStep,
+      reason: result.reason,
     });
-
-    if (!currentApproval) {
-      const queuedApproval = await prisma.expenseApproval.findFirst({
-        where: {
-          expenseId,
-          approverId: req.auth.userId,
-          status: 'PENDING',
-        },
-        select: { stepOrder: true },
-      });
-
-      if (queuedApproval) {
-        return res.status(409).json({
-          error: `Approval step ${queuedApproval.stepOrder} is not active yet`,
-        });
-      }
-
-      return res.status(404).json({ error: 'No pending approval found for this expense' });
-    }
-
-    const mappedStatus = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
-
-    await prisma.expenseApproval.update({
-      where: { id: currentApproval.id },
-      data: {
-        status: mappedStatus,
-        comment,
-        actedAt: new Date(),
-        isCurrent: false,
-      },
-    });
-
-    if (action === 'REJECT') {
-      await finalizeExpense(expenseId, 'REJECTED');
-      return res.json({ status: 'REJECTED', next_step: null, reason: 'Rejected by approver' });
-    }
-
-    const allApprovals = await prisma.expenseApproval.findMany({
-      where: { expenseId },
-      orderBy: [{ stepOrder: 'asc' }, { createdAt: 'asc' }],
-    });
-
-    const conditionalApprovers = expense.approvalRule?.conditionalApprovers || [];
-
-    if (
-      isRuleFinalizedBySpecificApprover(
-        expense.approvalRule,
-        conditionalApprovers,
-        req.auth.userId,
-        action
-      )
-    ) {
-      await finalizeExpense(expenseId, 'APPROVED');
-      return res.json({
-        status: 'APPROVED',
-        next_step: null,
-        reason: 'Specific approver override triggered',
-      });
-    }
-
-    if (isRuleFinalizedByPercentage(expense.approvalRule, conditionalApprovers, allApprovals, action)) {
-      await finalizeExpense(expenseId, 'APPROVED');
-      return res.json({
-        status: 'APPROVED',
-        next_step: null,
-        reason: 'Approval percentage threshold reached',
-      });
-    }
-
-    const currentStep = currentApproval.stepOrder;
-    const currentStepApprovals = allApprovals.filter((item) => item.stepOrder === currentStep);
-
-    if (!isCurrentStepCompleted(currentStepApprovals)) {
-      await prisma.expenseApproval.update({
-        where: { id: currentApproval.id },
-        data: { isCurrent: true },
-      });
-
-      return res.json({
-        status: 'PENDING',
-        next_step: currentStep,
-        reason: 'Waiting for other required approvers in current step',
-      });
-    }
-
-    const nextStep = await moveToNextStep(expenseId);
-
-    if (!nextStep) {
-      return res.json({ status: 'APPROVED', next_step: null });
-    }
-
-    return res.json({ status: 'PENDING', next_step: nextStep });
   } catch (error) {
+    if (error instanceof ApprovalEngineError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+
     return res.status(500).json({ error: 'Failed to process approval action' });
   }
 });
@@ -1544,22 +1560,59 @@ app.post('/api/expenses/:id/override', authenticate, requireRole('ADMIN'), async
 
     const finalStatus = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
 
-    await finalizeExpense(expenseId, finalStatus);
+    await prisma.$transaction(async (tx) => {
+      await tx.expense.update({
+        where: { id: expenseId },
+        data: {
+          status: finalStatus,
+          finalizedAt: new Date(),
+          currentStepOrder: null,
+          isOverridden: true,
+          overriddenById: req.auth.userId,
+          overriddenAt: new Date(),
+        },
+      });
 
-    await prisma.expenseApproval.create({
-      data: {
-        expenseId,
-        approverId: req.auth.userId,
-        stepOrder: 0,
-        isRequired: true,
-        isCurrent: false,
-        status: finalStatus === 'APPROVED' ? 'APPROVED' : 'REJECTED',
-        comment: comment || `Admin override: ${action}`,
-        actedAt: new Date(),
-      },
+      await tx.expenseApproval.updateMany({
+        where: {
+          expenseId,
+          status: 'PENDING',
+        },
+        data: {
+          status: 'SKIPPED',
+          isCurrent: false,
+          actedAt: new Date(),
+        },
+      });
+
+      await tx.expenseApproval.create({
+        data: {
+          expenseId,
+          approverId: req.auth.userId,
+          stepOrder: 0,
+          isRequired: true,
+          isCurrent: false,
+          status: finalStatus === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+          comment: comment || `Admin override: ${action}`,
+          actedAt: new Date(),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          entityType: 'expense',
+          entityId: expenseId,
+          action: 'OVERRIDE_APPLIED',
+          performedBy: req.auth.userId,
+          metadata: {
+            final_status: finalStatus,
+            comment: comment || `Admin override: ${action}`,
+          },
+        },
+      });
     });
 
-    return res.json({ status: finalStatus, message: 'Override applied' });
+    return res.json({ status: finalStatus, status_badge: 'OVERRIDDEN', message: 'Override applied' });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to override expense status' });
   }

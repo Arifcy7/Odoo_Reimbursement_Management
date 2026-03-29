@@ -128,6 +128,7 @@ export function EmployeeDashboard() {
                     <th>Category</th>
                     <th>Description</th>
                     <th>Amount</th>
+                    <th>Current Step</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
@@ -144,9 +145,10 @@ export function EmployeeDashboard() {
                           {expense.converted_amount.toFixed(2)} {expense.base_currency}
                         </div>
                       </td>
+                      <td>{expense.current_step_order || '-'}</td>
                       <td>
-                        <span className={`badge ${expense.status.toLowerCase()}`}>
-                          {expense.status}
+                        <span className={`badge ${String(expense.status_badge || expense.status).toLowerCase()}`}>
+                          {expense.status_badge || expense.status}
                         </span>
                       </td>
                       <td className="actions">

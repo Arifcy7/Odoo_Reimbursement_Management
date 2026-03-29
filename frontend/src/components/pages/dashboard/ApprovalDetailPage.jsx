@@ -60,7 +60,19 @@ export function ApprovalDetailPage() {
                 {expense.converted_amount} {expense.base_currency})
               </p>
               <p>
-                Status: <span className={`badge ${expense.status.toLowerCase()}`}>{expense.status}</span>
+                Status: <span className={`badge ${String(expense.status_badge || expense.status).toLowerCase()}`}>{expense.status_badge || expense.status}</span>
+              </p>
+              <p>
+                Progress: {expense.approval_context?.approved_count || 0}/{expense.approval_context?.total_approvers || 0} ({expense.approval_context?.approval_progress_percent || 0}%)
+              </p>
+              <p>
+                Current Step: {expense.approval_context?.current_step_order || '-'}
+              </p>
+              <p>
+                Pending Approvers: {(expense.approval_context?.pending_approvers || []).map((item) => item.approver_name).join(', ') || '-'}
+              </p>
+              <p>
+                Can I act now: {expense.approval_context?.can_current_user_act ? 'Yes' : 'No'}
               </p>
 
               <div className="panelCard" style={{ marginTop: '1rem' }}>
@@ -100,10 +112,10 @@ export function ApprovalDetailPage() {
               </div>
 
               <div className="actions" style={{ marginTop: '1rem' }}>
-                <button className="button small approve" disabled={saving} onClick={() => submitAction('APPROVE')}>
+                <button className="button small approve" disabled={saving || !expense.approval_context?.can_current_user_act} onClick={() => submitAction('APPROVE')}>
                   Approve
                 </button>
-                <button className="button small reject" disabled={saving} onClick={() => submitAction('REJECT')}>
+                <button className="button small reject" disabled={saving || !expense.approval_context?.can_current_user_act} onClick={() => submitAction('REJECT')}>
                   Reject
                 </button>
                 <button className="button small secondary" onClick={() => navigate('/manager/approvals')}>

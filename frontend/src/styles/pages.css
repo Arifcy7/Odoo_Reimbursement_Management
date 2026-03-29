@@ -711,6 +711,11 @@
   color: #991b1b;
 }
 
+.badge.overridden {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
 .actions {
   display: flex;
   gap: 0.5rem;

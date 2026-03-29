@@ -16,7 +16,10 @@ export function ExpenseSubmitPage() {
   const [form, setForm] = useState(DEFAULT_FORM);
   const [receiptFile, setReceiptFile] = useState(null);
   const [ocrPreview, setOcrPreview] = useState(null);
+  const [ocrDraft, setOcrDraft] = useState({ merchant: '', amount: '', date: '', confidence: '' });
+  const [previewingOcr, setPreviewingOcr] = useState(false);
   const [conversion, setConversion] = useState(null);
+  const [ruleDebug, setRuleDebug] = useState(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
@@ -28,6 +31,50 @@ export function ExpenseSubmitPage() {
   const handleChange = (event) => {
     const { name, value } = event.target;
     setForm((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleOcrDraftChange = (event) => {
+    const { name, value } = event.target;
+    setOcrDraft((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleReceiptFileChange = async (event) => {
+    const file = event.target.files?.[0] || null;
+    setReceiptFile(file);
+    setOcrPreview(null);
+    setOcrDraft({ merchant: '', amount: '', date: '', confidence: '' });
+
+    if (!file) {
+      return;
+    }
+
+    try {
+      setPreviewingOcr(true);
+      const payload = new FormData();
+      payload.append('file', file);
+      const response = await apiClient.post('/ocr/preview', payload, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      const ocr = response.data?.ocr_data || null;
+      setOcrPreview(ocr);
+      setOcrDraft({
+        merchant: ocr?.merchant || '',
+        amount: ocr?.amount == null ? '' : String(ocr.amount),
+        date: ocr?.date || '',
+        confidence: ocr?.confidence == null ? '' : String(ocr.confidence),
+      });
+
+      if (!form.description && ocr?.merchant) {
+        setForm((prev) => ({
+          ...prev,
+          description: `Receipt: ${ocr.merchant}`,
+        }));
+      }
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to preview OCR');
+    } finally {
+      setPreviewingOcr(false);
+    }
   };
 
   const handleSubmit = async (event) => {
@@ -46,10 +93,20 @@ export function ExpenseSubmitPage() {
       });
 
       setConversion(expenseRes.data?.conversion || null);
+      setRuleDebug(expenseRes.data?.rule_debug || null);
 
       if (receiptFile) {
         const payload = new FormData();
         payload.append('file', receiptFile);
+        payload.append(
+          'ocr_override',
+          JSON.stringify({
+            merchant: ocrDraft.merchant || undefined,
+            amount: ocrDraft.amount === '' ? undefined : Number(ocrDraft.amount),
+            date: ocrDraft.date || undefined,
+            confidence: ocrDraft.confidence === '' ? undefined : Number(ocrDraft.confidence),
+          })
+        );
         const receiptRes = await apiClient.post(
           `/expenses/${expenseRes.data.expense_id}/receipt`,
           payload,
@@ -59,11 +116,25 @@ export function ExpenseSubmitPage() {
         );
 
         setOcrPreview(receiptRes.data?.ocr_data || null);
+        setOcrDraft({
+          merchant: receiptRes.data?.ocr_data?.merchant || '',
+          amount:
+            receiptRes.data?.ocr_data?.amount == null
+              ? ''
+              : String(receiptRes.data.ocr_data.amount),
+          date: receiptRes.data?.ocr_data?.date || '',
+          confidence:
+            receiptRes.data?.ocr_data?.confidence == null
+              ? ''
+              : String(receiptRes.data.ocr_data.confidence),
+        });
       }
 
       setSuccess('Expense submitted successfully');
       setForm(DEFAULT_FORM);
       setReceiptFile(null);
+      setRuleDebug(null);
+      setOcrDraft({ merchant: '', amount: '', date: '', confidence: '' });
 
       setTimeout(() => {
         navigate('/employee/expenses');
@@ -148,9 +219,11 @@ export function ExpenseSubmitPage() {
               id="receipt"
               type="file"
               accept="image/*,.pdf"
-              onChange={(event) => setReceiptFile(event.target.files?.[0] || null)}
+              onChange={handleReceiptFileChange}
             />
           </div>
+
+          {previewingOcr ? <p className="loading">Analyzing receipt via OCR preview...</p> : null}
 
           {conversion && (
             <div className="fieldDescription">
@@ -158,12 +231,67 @@ export function ExpenseSubmitPage() {
             </div>
           )}
 
+          {ruleDebug && (
+            <div className="panelCard">
+              <h3>Rule Debug</h3>
+              <p>Rule ID: {ruleDebug.rule_id || 'none'}</p>
+              <p>Reason: {ruleDebug.reason || '-'}</p>
+            </div>
+          )}
+
           {ocrPreview && (
             <div className="panelCard">
               <h3>OCR Preview</h3>
-              <p>Merchant: {ocrPreview.merchant}</p>
-              <p>Amount: {ocrPreview.amount}</p>
-              <p>Date: {ocrPreview.date}</p>
+              <p style={{ marginTop: 0 }}>
+                Confidence: {ocrDraft.confidence || ocrPreview.confidence || '-'}
+              </p>
+              <div className="formRow">
+                <div className="formGroup">
+                  <label htmlFor="ocrMerchant">Merchant</label>
+                  <input
+                    id="ocrMerchant"
+                    name="merchant"
+                    value={ocrDraft.merchant}
+                    onChange={handleOcrDraftChange}
+                  />
+                </div>
+                <div className="formGroup">
+                  <label htmlFor="ocrAmount">Extracted Amount</label>
+                  <input
+                    id="ocrAmount"
+                    name="amount"
+                    type="number"
+                    step="0.01"
+                    value={ocrDraft.amount}
+                    onChange={handleOcrDraftChange}
+                  />
+                </div>
+              </div>
+              <div className="formRow">
+                <div className="formGroup">
+                  <label htmlFor="ocrDate">Extracted Date</label>
+                  <input
+                    id="ocrDate"
+                    name="date"
+                    type="date"
+                    value={ocrDraft.date}
+                    onChange={handleOcrDraftChange}
+                  />
+                </div>
+                <div className="formGroup">
+                  <label htmlFor="ocrConfidence">Confidence</label>
+                  <input
+                    id="ocrConfidence"
+                    name="confidence"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="1"
+                    value={ocrDraft.confidence}
+                    onChange={handleOcrDraftChange}
+                  />
+                </div>
+              </div>
             </div>
           )}
 

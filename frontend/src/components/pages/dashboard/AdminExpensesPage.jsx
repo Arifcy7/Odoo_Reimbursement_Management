@@ -71,6 +71,7 @@ export function AdminExpensesPage() {
                 <th>Category</th>
                 <th>Amount</th>
                 <th>Status</th>
+                <th>Badge</th>
                 <th>Current Step</th>
                 <th>Actions</th>
               </tr>
@@ -87,6 +88,11 @@ export function AdminExpensesPage() {
                     </div>
                   </td>
                   <td><span className={`badge ${item.status.toLowerCase()}`}>{item.status}</span></td>
+                  <td>
+                    <span className={`badge ${String(item.status_badge || item.status).toLowerCase()}`}>
+                      {item.status_badge || item.status}
+                    </span>
+                  </td>
                   <td>{item.current_step_order || '-'}</td>
                   <td className="actions">
                     <button className="button small secondary" onClick={() => navigate(`/employee/expenses/${item.id}`)}>View</button>

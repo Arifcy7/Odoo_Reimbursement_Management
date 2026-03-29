@@ -56,8 +56,10 @@ export function ManagerApprovalsPage() {
                   <th>Employee</th>
                   <th>Amount</th>
                   <th>Category</th>
+                  <th>Current Step</th>
                   <th>Step</th>
                   <th>Date</th>
+                  <th>Actionable</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -72,11 +74,18 @@ export function ManagerApprovalsPage() {
                       </div>
                     </td>
                     <td>{item.category}</td>
+                    <td>{item.current_step_order || '-'}</td>
                     <td>{item.step_order}</td>
                     <td>{new Date(item.expense_date).toLocaleDateString()}</td>
                     <td>
+                      <span className={`badge ${item.actionable ? 'approved' : 'pending'}`}>
+                        {item.actionable ? 'YES' : 'NO'}
+                      </span>
+                    </td>
+                    <td>
                       <button
                         className="button small secondary"
+                        disabled={!item.actionable}
                         onClick={() => navigate(`/manager/approvals/${item.expense_id}`)}
                       >
                         Review

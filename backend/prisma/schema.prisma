@@ -63,6 +63,7 @@ model User {
   manager            User?                 @relation("UserManager", fields: [managerId], references: [id])
   directReports      User[]                @relation("UserManager")
   submittedExpenses  Expense[]             @relation("ExpenseEmployee")
+  overriddenExpenses Expense[]             @relation("ExpenseOverriddenBy")
   expenseApprovals   ExpenseApproval[]
   ruleApprovals      RuleApprover[]
   conditionalRules   ConditionalApprover[] @relation("ConditionalApproverUser")
@@ -90,9 +91,13 @@ model Expense {
   expenseDate        DateTime
   status             ExpenseStatus     @default(PENDING)
   currentStepOrder   Int?
+  isOverridden       Boolean           @default(false)
+  overriddenById     String?
+  overriddenAt       DateTime?
   finalizedAt        DateTime?
   company            Company           @relation(fields: [companyId], references: [id])
   employee           User              @relation("ExpenseEmployee", fields: [employeeId], references: [id])
+  overriddenBy       User?             @relation("ExpenseOverriddenBy", fields: [overriddenById], references: [id])
   approvalRule       ApprovalRule?     @relation(fields: [approvalRuleId], references: [id])
   approvals          ExpenseApproval[]
   receipt            Receipt?
@@ -101,6 +106,19 @@ model Expense {
 
   @@index([companyId, status])
   @@index([employeeId, status])
+  @@index([overriddenById])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  entityType String
+  entityId   String
+  action     String
+  performedBy String?
+  timestamp  DateTime @default(now())
+  metadata   Json?
+
+  @@index([entityType, entityId, timestamp])
 }
 
 model ExpenseApproval {

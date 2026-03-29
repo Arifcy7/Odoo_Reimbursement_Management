@@ -134,7 +134,7 @@ export function AdminDashboard() {
                       <td>{expense.converted_amount.toFixed(2)} {expense.base_currency}</td>
                       <td>{expense.category}</td>
                       <td>{new Date(expense.expense_date).toLocaleDateString()}</td>
-                      <td><span className={`badge ${expense.status.toLowerCase()}`}>{expense.status}</span></td>
+                      <td><span className={`badge ${String(expense.status_badge || expense.status).toLowerCase()}`}>{expense.status_badge || expense.status}</span></td>
                       <td className="actions">
                         <button
                           className="button small secondary"
