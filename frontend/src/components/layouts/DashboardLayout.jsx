@@ -26,29 +26,29 @@ export function DashboardLayout({ title, children }) {
           </button>
         </div>
 
-        <nav className="sidebarNav">
+        <nav className="sidebarNav" aria-label="Primary">
           {user?.role === 'ADMIN' && (
             <>
-              <NavLink to="/admin/dashboard" className="navItem">Dashboard</NavLink>
-              <NavLink to="/admin/users" className="navItem">Users</NavLink>
-              <NavLink to="/admin/rules" className="navItem">Rules</NavLink>
-              <NavLink to="/admin/expenses" className="navItem">Expenses</NavLink>
+              <NavLink to="/admin/dashboard" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Dashboard</NavLink>
+              <NavLink to="/admin/users" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Users</NavLink>
+              <NavLink to="/admin/rules" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Rules</NavLink>
+              <NavLink to="/admin/expenses" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Expenses</NavLink>
             </>
           )}
 
           {user?.role === 'MANAGER' && (
             <>
-              <NavLink to="/manager/approvals" className="navItem">Approval Queue</NavLink>
-              <NavLink to="/employee/expenses" className="navItem">My Expenses</NavLink>
-              <NavLink to="/employee/expenses/new" className="navItem">Submit Expense</NavLink>
+              <NavLink to="/manager/approvals" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Approval Queue</NavLink>
+              <NavLink to="/employee/expenses" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>My Expenses</NavLink>
+              <NavLink to="/employee/expenses/new" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Submit Expense</NavLink>
             </>
           )}
 
           {user?.role === 'EMPLOYEE' && (
             <>
-              <NavLink to="/employee/dashboard" className="navItem">Dashboard</NavLink>
-              <NavLink to="/employee/expenses" className="navItem">My Expenses</NavLink>
-              <NavLink to="/employee/expenses/new" className="navItem">Submit Expense</NavLink>
+              <NavLink to="/employee/dashboard" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Dashboard</NavLink>
+              <NavLink to="/employee/expenses" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>My Expenses</NavLink>
+              <NavLink to="/employee/expenses/new" className={({ isActive }) => (isActive ? 'navItem active' : 'navItem')}>Submit Expense</NavLink>
             </>
           )}
         </nav>

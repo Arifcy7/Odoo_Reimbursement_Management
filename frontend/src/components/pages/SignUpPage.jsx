@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { BrandMark } from '../shared/BrandMark';
@@ -17,6 +17,41 @@ export function SignUpPage() {
   });
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [countries, setCountries] = useState([]);
+  const [countriesLoading, setCountriesLoading] = useState(true);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const loadCountries = async () => {
+      try {
+        setCountriesLoading(true);
+        const response = await fetch('https://restcountries.com/v3.1/all?fields=name', {
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error('Failed to fetch countries');
+        }
+
+        const data = await response.json();
+        const names = (Array.isArray(data) ? data : [])
+          .map((item) => item?.name?.common)
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b));
+
+        setCountries(names);
+      } catch (_error) {
+        setCountries([]);
+      } finally {
+        setCountriesLoading(false);
+      }
+    };
+
+    loadCountries();
+
+    return () => controller.abort();
+  }, []);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -103,16 +138,23 @@ export function SignUpPage() {
 
             <div className="formGroup">
               <label htmlFor="country">Company Country</label>
-              <input
+              <select
                 id="country"
-                type="text"
                 name="country"
                 value={formData.country}
                 onChange={handleChange}
-                placeholder="United States"
-                disabled={isLoading}
+                disabled={isLoading || countriesLoading}
                 required
-              />
+              >
+                <option value="">
+                  {countriesLoading ? 'Loading countries...' : 'Select country'}
+                </option>
+                {countries.map((country) => (
+                  <option key={country} value={country}>
+                    {country}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="formGroup">
