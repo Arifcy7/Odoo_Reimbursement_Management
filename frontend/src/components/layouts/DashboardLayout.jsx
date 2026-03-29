@@ -16,7 +16,7 @@ export function DashboardLayout({ title, children }) {
     <div className="dashboardContainer">
       <aside className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}>
         <div className="sidebarHeader">
-          <h3>ClaimFlow</h3>
+          <h3>Reimburze</h3>
           <button
             className="toggleButton"
             onClick={() => setSidebarOpen(!sidebarOpen)}

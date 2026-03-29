@@ -60,7 +60,8 @@ export function AdminUsersPage() {
     }
   };
 
-  const managerOptions = users.filter((item) => item.role === 'MANAGER' || item.role === 'ADMIN');
+  const managerOptions = users.filter((item) => item.role === 'MANAGER');
+  const visibleUsers = users.filter((item) => item.role !== 'ADMIN');
 
   return (
     <DashboardLayout title="User Management">
@@ -102,7 +103,7 @@ export function AdminUsersPage() {
             <form className="authForm" onSubmit={assignManager}>
               <select className="input" value={assignment.user_id} onChange={(event) => setAssignment((prev) => ({ ...prev, user_id: event.target.value }))} required>
                 <option value="">Select employee</option>
-                {users.filter((item) => item.role !== 'ADMIN').map((item) => (
+                {visibleUsers.map((item) => (
                   <option key={item.id} value={item.id}>{item.name}</option>
                 ))}
               </select>
@@ -131,7 +132,7 @@ export function AdminUsersPage() {
                 </tr>
               </thead>
               <tbody>
-                {users.map((item) => (
+                {visibleUsers.map((item) => (
                   <tr key={item.id}>
                     <td>{item.name}</td>
                     <td>{item.email}</td>
