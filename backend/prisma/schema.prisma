@@ -1,0 +1,156 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  EMPLOYEE
+}
+
+enum ExpenseStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ApprovalDecision {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ConditionalType {
+  SPECIFIC_APPROVER
+}
+
+model Company {
+  id             String          @id @default(cuid())
+  name           String
+  country        String
+  currency       String
+  users          User[]
+  reimbursements Reimbursement[]
+  expenses       Expense[]
+  approvalRules  ApprovalRule[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model User {
+  id                 String                @id @default(cuid())
+  name               String
+  email              String                @unique
+  passwordHash       String
+  role               Role                  @default(EMPLOYEE)
+  companyId          String
+  company            Company               @relation(fields: [companyId], references: [id])
+  managerId          String?
+  manager            User?                 @relation("UserManager", fields: [managerId], references: [id])
+  directReports      User[]                @relation("UserManager")
+  submittedExpenses  Expense[]             @relation("ExpenseEmployee")
+  expenseApprovals   ExpenseApproval[]
+  ruleApprovals      RuleApprover[]
+  conditionalRules   ConditionalApprover[] @relation("ConditionalApproverUser")
+  resetToken         String?
+  resetTokenExpiry   DateTime?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+}
+
+model Expense {
+  id              String            @id @default(cuid())
+  companyId       String
+  employeeId      String
+  amount          Float
+  currency        String
+  convertedAmount Float
+  category        String
+  description     String?
+  expenseDate     DateTime
+  status          ExpenseStatus     @default(PENDING)
+  company         Company           @relation(fields: [companyId], references: [id])
+  employee        User              @relation("ExpenseEmployee", fields: [employeeId], references: [id])
+  approvals       ExpenseApproval[]
+  receipt         Receipt?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+}
+
+model ExpenseApproval {
+  id         String           @id @default(cuid())
+  expenseId  String
+  approverId String
+  stepOrder  Int
+  isRequired Boolean          @default(false)
+  status     ApprovalDecision @default(PENDING)
+  comment    String?
+  actedAt    DateTime?
+  expense    Expense          @relation(fields: [expenseId], references: [id])
+  approver   User             @relation(fields: [approverId], references: [id])
+  createdAt  DateTime         @default(now())
+
+  @@unique([expenseId, approverId, stepOrder])
+}
+
+model Receipt {
+  id          String   @id @default(cuid())
+  expenseId   String   @unique
+  fileUrl     String
+  ocrAmount   Float?
+  ocrDate     DateTime?
+  ocrMerchant String?
+  expense     Expense  @relation(fields: [expenseId], references: [id])
+  createdAt   DateTime @default(now())
+}
+
+model ApprovalRule {
+  id                    String                @id @default(cuid())
+  companyId             String
+  name                  String
+  category              String?
+  isManagerApprover     Boolean               @default(false)
+  minApprovalPercentage Int?
+  company               Company               @relation(fields: [companyId], references: [id])
+  approvers             RuleApprover[]
+  conditionalApprovers  ConditionalApprover[]
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+}
+
+model RuleApprover {
+  id         String       @id @default(cuid())
+  ruleId     String
+  approverId String
+  stepOrder  Int
+  isRequired Boolean      @default(false)
+  rule       ApprovalRule @relation(fields: [ruleId], references: [id])
+  approver   User         @relation(fields: [approverId], references: [id])
+
+  @@unique([ruleId, approverId, stepOrder])
+}
+
+model ConditionalApprover {
+  id         String          @id @default(cuid())
+  ruleId     String
+  approverId String
+  type       ConditionalType
+  rule       ApprovalRule    @relation(fields: [ruleId], references: [id])
+  approver   User            @relation("ConditionalApproverUser", fields: [approverId], references: [id])
+}
+
+model Reimbursement {
+  id           Int      @id @default(autoincrement())
+  companyId    String?
+  employeeName String
+  amount       Float
+  description  String?
+  status       String   @default("PENDING")
+  company      Company? @relation(fields: [companyId], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
