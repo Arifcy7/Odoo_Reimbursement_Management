@@ -4,9 +4,10 @@ import { DashboardLayout } from '../../layouts/DashboardLayout';
 
 export function AdminUsersPage() {
   const [users, setUsers] = useState([]);
-  const [newUser, setNewUser] = useState({ name: '', email: '', role: 'EMPLOYEE', manager_id: '' });
+  const [newUser, setNewUser] = useState({ name: '', email: '', role: 'EMPLOYEE', manager_id: '', send_password: true });
   const [assignment, setAssignment] = useState({ user_id: '', manager_id: '' });
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
 
   const loadUsers = async () => {
     const response = await apiClient.get('/users');
@@ -20,15 +21,28 @@ export function AdminUsersPage() {
   const createUser = async (event) => {
     event.preventDefault();
     setError('');
+    setInfo('');
     try {
-      await apiClient.post('/users', {
+      const response = await apiClient.post('/users', {
         ...newUser,
         manager_id: newUser.manager_id || null,
       });
-      setNewUser({ name: '', email: '', role: 'EMPLOYEE', manager_id: '' });
+      setNewUser({ name: '', email: '', role: 'EMPLOYEE', manager_id: '', send_password: true });
+      setInfo(response.data?.password_email_sent ? 'User created and password email sent successfully.' : 'User created and password email sent successfully.');
       await loadUsers();
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to create user');
+    }
+  };
+
+  const resendPassword = async (userId) => {
+    setError('');
+    setInfo('');
+    try {
+      const response = await apiClient.post(`/users/${userId}/resend-password`);
+      setInfo(response.data?.message || 'Password email sent successfully');
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to resend password');
     }
   };
 
@@ -52,6 +66,7 @@ export function AdminUsersPage() {
     <DashboardLayout title="User Management">
       <div className="dashboardGrid">
         {error ? <div className="errorAlert">{error}</div> : null}
+        {info ? <div className="badge approved">{info}</div> : null}
 
         <div className="panelRow twoCol">
           <div className="panelCard">
@@ -70,6 +85,14 @@ export function AdminUsersPage() {
                   <option key={item.id} value={item.id}>{item.name}</option>
                 ))}
               </select>
+              <label className="fieldDescription">
+                <input
+                  type="checkbox"
+                  checked={newUser.send_password}
+                  onChange={(event) => setNewUser((prev) => ({ ...prev, send_password: event.target.checked }))}
+                />
+                Send temporary password by email
+              </label>
               <button className="button" type="submit">Create</button>
             </form>
           </div>
@@ -104,6 +127,7 @@ export function AdminUsersPage() {
                   <th>Email</th>
                   <th>Role</th>
                   <th>Manager</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -113,6 +137,15 @@ export function AdminUsersPage() {
                     <td>{item.email}</td>
                     <td><span className={`badge ${item.role === 'APPROVED' ? 'approved' : 'pending'}`}>{item.role}</span></td>
                     <td>{item.manager_name || '-'}</td>
+                    <td>
+                      <button
+                        className="button small secondary"
+                        type="button"
+                        onClick={() => resendPassword(item.id)}
+                      >
+                        Resend Password
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

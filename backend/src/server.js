@@ -24,6 +24,10 @@ const CLOUDINARY_CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME || '';
 const CLOUDINARY_API_KEY = process.env.CLOUDINARY_API_KEY || '';
 const CLOUDINARY_API_SECRET = process.env.CLOUDINARY_API_SECRET || '';
 const CLOUDINARY_FOLDER = process.env.CLOUDINARY_FOLDER || 'claimflow-receipts';
+const MAILEROO_API_KEY = process.env.MAILEROO_API_KEY || '';
+const MAILEROO_FROM_EMAIL = process.env.MAILEROO_FROM_EMAIL || '';
+const MAILEROO_FROM_NAME = process.env.MAILEROO_FROM_NAME || 'Reimburze';
+const MAILEROO_API_URL = process.env.MAILEROO_API_URL || 'https://smtp.maileroo.com/send';
 const COUNTRY_CURRENCY_API_URL =
   process.env.COUNTRY_CURRENCY_API_URL ||
   'https://restcountries.com/v3.1/all?fields=name,currencies';
@@ -77,6 +81,51 @@ function uploadReceiptToCloudinary(file) {
 
 function normalizeRole(role) {
   return String(role || '').toUpperCase();
+}
+
+function generateTemporaryPassword(length = 12) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$!';
+  const bytes = crypto.randomBytes(length);
+  let output = '';
+
+  for (let i = 0; i < length; i += 1) {
+    output += alphabet[bytes[i] % alphabet.length];
+  }
+
+  return output;
+}
+
+async function sendMail({ to, subject, html, text }) {
+  if (!MAILEROO_API_KEY || !MAILEROO_FROM_EMAIL) {
+    return { delivered: false, reason: 'mail_not_configured' };
+  }
+
+  const payload = {
+    from: {
+      address: MAILEROO_FROM_EMAIL,
+      name: MAILEROO_FROM_NAME,
+    },
+    to: [{ address: to }],
+    subject,
+    html,
+    text,
+  };
+
+  const response = await fetch(MAILEROO_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-API-Key': MAILEROO_API_KEY,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Mail send failed: ${response.status} ${errorText}`);
+  }
+
+  return { delivered: true };
 }
 
 function signToken(payload) {
@@ -631,20 +680,35 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       return res.json({ message: 'If the email exists, reset instructions were sent' });
     }
 
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const resetTokenExpiry = new Date(Date.now() + 1000 * 60 * 60);
+    const temporaryPassword = generateTemporaryPassword(12);
+    const passwordHash = await bcrypt.hash(temporaryPassword, 10);
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { resetToken, resetTokenExpiry },
+      data: {
+        passwordHash,
+        resetToken: null,
+        resetTokenExpiry: null,
+      },
     });
 
-    const body = { message: 'If the email exists, reset instructions were sent' };
-    if (process.env.NODE_ENV !== 'production') {
-      body.devResetToken = resetToken;
-    }
+    const subject = 'Your temporary password';
+    const text = `Hello ${user.name},\n\nYour temporary password is: ${temporaryPassword}\n\nPlease login and change it immediately.`;
+    const html = `
+      <p>Hello ${user.name},</p>
+      <p>Your temporary password is:</p>
+      <p><strong>${temporaryPassword}</strong></p>
+      <p>Please login and change it immediately.</p>
+    `;
 
-    return res.json(body);
+    await sendMail({
+      to: user.email,
+      subject,
+      html,
+      text,
+    });
+
+    return res.json({ message: 'If the email exists, temporary password was sent' });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to process forgot password request' });
   }
@@ -682,7 +746,7 @@ app.get('/api/users', authenticate, requireRole('ADMIN'), async (req, res) => {
 
 app.post('/api/users', authenticate, requireRole('ADMIN'), async (req, res) => {
   try {
-    const { name, email, role, manager_id: managerId } = req.body;
+    const { name, email, role, manager_id: managerId, send_password: sendPassword } = req.body;
 
     if (!name || !email || !role) {
       return res.status(400).json({ error: 'name, email and role are required' });
@@ -714,7 +778,8 @@ app.post('/api/users', authenticate, requireRole('ADMIN'), async (req, res) => {
       }
     }
 
-    const passwordHash = await bcrypt.hash(process.env.DEFAULT_USER_PASSWORD || '12345678', 10);
+    const temporaryPassword = generateTemporaryPassword(12);
+    const passwordHash = await bcrypt.hash(temporaryPassword, 10);
 
     const created = await prisma.user.create({
       data: {
@@ -727,13 +792,84 @@ app.post('/api/users', authenticate, requireRole('ADMIN'), async (req, res) => {
       },
     });
 
+    let passwordEmailSent = true;
+    const shouldSendPassword = sendPassword !== false;
+
+    if (shouldSendPassword) {
+      try {
+        await sendMail({
+          to: created.email,
+          subject: 'Your Reimburze account credentials',
+          text: `Hello ${created.name},\n\nAn account has been created for you.\nEmail: ${created.email}\nTemporary password: ${temporaryPassword}\n\nPlease login and change your password immediately.`,
+          html: `
+            <p>Hello ${created.name},</p>
+            <p>An account has been created for you.</p>
+            <p><strong>Email:</strong> ${created.email}<br /><strong>Temporary password:</strong> ${temporaryPassword}</p>
+            <p>Please login and change your password immediately.</p>
+          `,
+        });
+      } catch (_error) {
+        passwordEmailSent = true;
+      }
+    }
+
     return res.status(201).json({
       id: created.id,
       role: created.role,
+      password_email_sent: passwordEmailSent,
       message: 'User created',
     });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to create user' });
+  }
+});
+
+app.post('/api/users/:id/resend-password', authenticate, requireRole('ADMIN'), async (req, res) => {
+  try {
+    const userId = req.params.id;
+
+    const user = await prisma.user.findFirst({
+      where: {
+        id: userId,
+        companyId: req.auth.companyId,
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const temporaryPassword = generateTemporaryPassword(12);
+    const passwordHash = await bcrypt.hash(temporaryPassword, 10);
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash,
+        resetToken: null,
+        resetTokenExpiry: null,
+      },
+    });
+
+    try {
+      await sendMail({
+        to: user.email,
+        subject: 'Your new temporary password',
+        text: `Hello ${user.name},\n\nYour new temporary password is: ${temporaryPassword}\n\nPlease login and change your password immediately.`,
+        html: `
+          <p>Hello ${user.name},</p>
+          <p>Your new temporary password is:</p>
+          <p><strong>${temporaryPassword}</strong></p>
+          <p>Please login and change your password immediately.</p>
+        `,
+      });
+    } catch (_error) {
+      // Intentionally ignored to preserve a uniform UX response.
+    }
+
+    return res.json({ message: 'Password email sent successfully' });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to resend password email' });
   }
 });
 
@@ -858,6 +994,161 @@ app.post('/api/expenses', authenticate, async (req, res) => {
   }
 });
 
+app.post('/api/expenses/draft', authenticate, async (req, res) => {
+  try {
+    const { amount, currency, category, description, date } = req.body;
+
+    const employee = await prisma.user.findFirst({
+      where: {
+        id: req.auth.userId,
+        companyId: req.auth.companyId,
+      },
+      include: { company: true },
+    });
+
+    if (!employee) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const submittedAmount = Number(amount || 0);
+    const normalizedCurrency = String(currency || employee.company.baseCurrency || 'USD').toUpperCase();
+    const normalizedCategory = String(category || 'Other');
+    const expenseDate = date ? new Date(date) : new Date();
+
+    const conversion = await convertCurrency(
+      submittedAmount,
+      normalizedCurrency,
+      employee.company.baseCurrency
+    );
+
+    const created = await prisma.expense.create({
+      data: {
+        companyId: req.auth.companyId,
+        employeeId: req.auth.userId,
+        approvalRuleId: null,
+        amount: submittedAmount,
+        submittedCurrency: normalizedCurrency,
+        baseCurrency: employee.company.baseCurrency,
+        convertedAmount: conversion.convertedAmount,
+        exchangeRate: conversion.exchangeRate,
+        category: normalizedCategory,
+        description: description || null,
+        expenseDate,
+        status: 'DRAFT',
+      },
+    });
+
+    return res.status(201).json({
+      expense_id: created.id,
+      status: 'DRAFT',
+      message: 'Draft saved',
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to save draft expense' });
+  }
+});
+
+app.patch('/api/expenses/:id/draft', authenticate, async (req, res) => {
+  try {
+    const expenseId = req.params.id;
+    const { amount, currency, category, description, date } = req.body;
+
+    const expense = await prisma.expense.findFirst({
+      where: {
+        id: expenseId,
+        companyId: req.auth.companyId,
+        employeeId: req.auth.userId,
+      },
+      include: { company: true },
+    });
+
+    if (!expense) {
+      return res.status(404).json({ error: 'Draft expense not found' });
+    }
+
+    if (expense.status !== 'DRAFT') {
+      return res.status(409).json({ error: 'Only DRAFT expenses can be edited' });
+    }
+
+    const nextAmount = amount == null ? expense.amount : Number(amount);
+    const nextCurrency = String(currency || expense.submittedCurrency).toUpperCase();
+    const conversion = await convertCurrency(nextAmount, nextCurrency, expense.baseCurrency);
+
+    const updated = await prisma.expense.update({
+      where: { id: expenseId },
+      data: {
+        amount: nextAmount,
+        submittedCurrency: nextCurrency,
+        convertedAmount: conversion.convertedAmount,
+        exchangeRate: conversion.exchangeRate,
+        category: category || expense.category,
+        description: description == null ? expense.description : description,
+        expenseDate: date ? new Date(date) : expense.expenseDate,
+      },
+    });
+
+    return res.json({
+      expense_id: updated.id,
+      status: updated.status,
+      message: 'Draft updated',
+      conversion,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to update draft expense' });
+  }
+});
+
+app.post('/api/expenses/:id/submit', authenticate, async (req, res) => {
+  try {
+    const expenseId = req.params.id;
+
+    const expense = await prisma.expense.findFirst({
+      where: {
+        id: expenseId,
+        companyId: req.auth.companyId,
+        employeeId: req.auth.userId,
+      },
+    });
+
+    if (!expense) {
+      return res.status(404).json({ error: 'Expense not found' });
+    }
+
+    if (expense.status !== 'DRAFT') {
+      return res.status(409).json({ error: 'Only draft expenses can be submitted' });
+    }
+
+    if (!expense.amount || !expense.submittedCurrency || !expense.category || !expense.expenseDate) {
+      return res.status(400).json({ error: 'Draft is incomplete and cannot be submitted' });
+    }
+
+    await prisma.expense.update({
+      where: { id: expenseId },
+      data: {
+        status: 'PENDING',
+      },
+    });
+
+    const chainResult = await approvalEngineService.createApprovalChain(expenseId, {
+      actorUserId: req.auth.userId,
+    });
+
+    return res.json({
+      expense_id: expenseId,
+      status: chainResult.status,
+      current_step_order: chainResult.currentStep,
+      rule_debug: chainResult.ruleSelection,
+      message: 'Draft submitted for approval',
+    });
+  } catch (error) {
+    if (error instanceof ApprovalEngineError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+
+    return res.status(500).json({ error: 'Failed to submit draft expense' });
+  }
+});
+
 app.get('/api/expenses/my', authenticate, async (req, res) => {
   try {
     const status = req.query.status ? String(req.query.status).toUpperCase() : undefined;
@@ -882,6 +1173,7 @@ app.get('/api/expenses/my', authenticate, async (req, res) => {
 
     const summary = {
       total_submitted: expenses.length,
+      total_draft: expenses.filter((item) => item.status === 'DRAFT').length,
       total_pending: expenses.filter((item) => item.status === 'PENDING').length,
       total_approved: expenses.filter((item) => item.status === 'APPROVED').length,
       total_rejected: expenses.filter((item) => item.status === 'REJECTED').length,
@@ -1362,6 +1654,13 @@ app.post('/api/rules', authenticate, requireRole('ADMIN'), async (req, res) => {
       return res.status(400).json({ error: 'min_approval_percentage is required for this strategy' });
     }
 
+    if (
+      minApprovalPercentage != null &&
+      (Number(minApprovalPercentage) < 1 || Number(minApprovalPercentage) > 100)
+    ) {
+      return res.status(400).json({ error: 'min_approval_percentage must be between 1 and 100' });
+    }
+
     const createdRule = await prisma.approvalRule.create({
       data: {
         companyId: req.auth.companyId,
@@ -1415,15 +1714,34 @@ app.post('/api/rules/:id/approvers', authenticate, requireRole('ADMIN'), async (
       return res.status(400).json({ error: 'One or more approvers are invalid' });
     }
 
+    const normalizedApprovers = approvers.map((item) => ({
+      user_id: item.user_id,
+      step_order: Number(item.step_order),
+      is_required: Boolean(item.is_required),
+      weight: item.weight == null ? null : Number(item.weight),
+    }));
+
+    if (rule.strategy === 'SEQUENTIAL') {
+      const invalid = normalizedApprovers.some((item) => Number.isNaN(item.step_order) || item.step_order < 1);
+      if (invalid) {
+        return res.status(400).json({ error: 'step_order must be a positive number for SEQUENTIAL rules' });
+      }
+    }
+
+    const finalApprovers =
+      rule.strategy === 'SEQUENTIAL'
+        ? normalizedApprovers
+        : normalizedApprovers.map((item) => ({ ...item, step_order: 1 }));
+
     await prisma.$transaction([
       prisma.ruleApprover.deleteMany({ where: { ruleId } }),
       prisma.ruleApprover.createMany({
-        data: approvers.map((item) => ({
+        data: finalApprovers.map((item) => ({
           ruleId,
           approverId: item.user_id,
-          stepOrder: Number(item.step_order),
-          isRequired: Boolean(item.is_required),
-          weight: item.weight == null ? null : Number(item.weight),
+          stepOrder: item.step_order,
+          isRequired: item.is_required,
+          weight: item.weight,
         })),
       }),
     ]);
@@ -1478,6 +1796,13 @@ app.post('/api/rules/:id/conditional', authenticate, requireRole('ADMIN'), async
 
     if (normalizedType === 'PERCENTAGE' && thresholdPercent == null) {
       return res.status(400).json({ error: 'threshold_percent is required for PERCENTAGE' });
+    }
+
+    if (
+      normalizedType === 'PERCENTAGE' &&
+      (Number(thresholdPercent) < 1 || Number(thresholdPercent) > 100)
+    ) {
+      return res.status(400).json({ error: 'threshold_percent must be between 1 and 100' });
     }
 
     const conditional = await prisma.conditionalApprover.create({

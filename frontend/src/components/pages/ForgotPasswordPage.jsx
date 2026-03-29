@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BrandMark } from '../shared/BrandMark';
+import { apiClient } from '../../services/apiClient';
 
 export function ForgotPasswordPage() {
   const navigate = useNavigate();
@@ -16,12 +17,10 @@ export function ForgotPasswordPage() {
     setIsLoading(true);
 
     try {
-      // This would call an API endpoint to send a password reset email
-      // For now, we'll simulate the request
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await apiClient.post('/auth/forgot-password', { email });
       setIsSubmitted(true);
     } catch (err) {
-      setError(err.message || 'Failed to send reset email. Please try again.');
+      setError(err.response?.data?.error || err.message || 'Failed to send reset email. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -80,8 +79,8 @@ export function ForgotPasswordPage() {
               <div className="successIcon">✓</div>
               <h2>Check Your Email</h2>
               <p>
-                We've sent a password reset link to <strong>{email}</strong>. 
-                Check your inbox and click the link to create a new password.
+                We've sent a temporary password to <strong>{email}</strong>.
+                Check your inbox and use it to login.
               </p>
               <p className="muted">
                 If you don't see the email, check your spam folder or try again.

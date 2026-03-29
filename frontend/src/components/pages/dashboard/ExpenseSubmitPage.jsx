@@ -23,6 +23,7 @@ export function ExpenseSubmitPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
 
   const canSubmit = useMemo(() => {
     return form.amount && form.currency && form.category && form.date && !loading;
@@ -143,6 +144,27 @@ export function ExpenseSubmitPage() {
       setError(err.response?.data?.error || 'Failed to submit expense');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    setError('');
+    setSuccess('');
+    setSavingDraft(true);
+
+    try {
+      await apiClient.post('/expenses/draft', {
+        amount: form.amount === '' ? 0 : Number(form.amount),
+        currency: form.currency,
+        category: form.category,
+        description: form.description,
+        date: form.date,
+      });
+      setSuccess('Draft saved successfully');
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to save draft');
+    } finally {
+      setSavingDraft(false);
     }
   };
 
@@ -301,6 +323,14 @@ export function ExpenseSubmitPage() {
           <div className="actions">
             <button type="submit" className="button primary" disabled={!canSubmit}>
               {loading ? 'Submitting...' : 'Submit Expense'}
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={savingDraft || loading}
+              onClick={handleSaveDraft}
+            >
+              {savingDraft ? 'Saving Draft...' : 'Save Draft'}
             </button>
             <button
               type="button"
